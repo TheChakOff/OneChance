@@ -1,5 +1,6 @@
 import org.bukkit.Material;
 import org.bukkit.event.entity.EntityDamageEvent.DamageCause;
+import java.util.Locale;
 
 /**
  * Every Paper damage cause has a caption and a safe visual choreography.
@@ -84,13 +85,36 @@ enum DeathScene {
         return duration <= 0 ? 1 : Math.clamp((double) age / duration, 0, 1);
     }
 
-    double victimHeight(double progress) {
-        return switch (motion) {
-            case FALL -> .9 * (1 - Math.min(1, progress / .55) * Math.min(1, progress / .55));
-            case VOID -> -1.1 * progress * progress;
-            case SINK -> -.55 * progress;
-            case WAVE, EXPLODE -> progress < .5 ? 0 : .25 * Math.sin((progress - .5) * Math.PI * 2);
-            default -> 0;
+    // A motion override changes the whole choreography, keeping the real cause's caption and prop.
+    DeathScene choreography(String override) {
+        if (override == null || override.isBlank()) return this;
+        Motion selected;
+        try {
+            selected = Motion.valueOf(override.strip().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException invalid) {
+            return this;
+        }
+        if (selected == motion) return this;
+        return switch (selected) {
+            case MELEE -> ENTITY_ATTACK;
+            case SHOT -> PROJECTILE;
+            case FALL -> FALL;
+            case BURN -> FIRE;
+            case SINK -> DROWNING;
+            case EXPLODE -> BLOCK_EXPLOSION;
+            case VOID -> VOID;
+            case LIGHTNING -> LIGHTNING;
+            case FADE -> UNKNOWN;
+            case CRUSH -> FALLING_BLOCK;
+            case THORNS -> THORNS;
+            case WALL -> FLY_INTO_WALL;
+            case FREEZE -> FREEZE;
+            case WAVE -> SONIC_BOOM;
+            case POISON -> POISON;
         };
+    }
+
+    double victimHeight(double t) {
+        return DeathAnimation.frame(this, t).height();
     }
 }

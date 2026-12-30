@@ -5,6 +5,18 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class SceneGeometryTest {
+    @Test void arrowFollowsAShallowArcAndHitsChestPointFirst() {
+        var start = SceneGeometry.flight(.8, -.12, 0);
+        var middle = SceneGeometry.flight(.8, -.12, .5);
+        var end = SceneGeometry.flight(.8, -.12, 1);
+        assertEquals(0, start.x());
+        assertEquals(0, middle.y(), 1e-6);
+        assertEquals(.8, end.x());
+        assertEquals(-.12, end.y());
+        assertTrue(start.angle() > 0 && end.angle() < 0);
+        assertTrue(Math.abs(end.angle()) < Math.PI / 4);
+    }
+
     @Test void livingActorsFaceTheTargetForEveryCameraAngle() {
         for (float yaw : new float[]{0, 90, 180, 270, -45}) {
             for (float pitch : new float[]{-89, -45, 0, 45, 89}) {

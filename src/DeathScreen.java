@@ -33,30 +33,38 @@ final class DeathScreen implements Listener {
         return plugin.getConfig().getBoolean("death-screen.clown.enabled", true);
     }
 
-    int sequenceTicks() {
+    int sequenceTicks(DeathScene cause) {
         if (!enabled()) return 0;
-        return miniatureTicks() + ticks("fade-in-ticks", 10) + ticks("hold-ticks", 24) + ticks("fade-out-ticks", 16) + 4;
+        int miniature = miniatureTicks(plugin.getConfig(), miniatures != null, plugin.scenePath(cause));
+        boolean finale = clown() || !plugin.getConfig().getString("death-screen.subtitle", "{player}").isBlank();
+        int total = miniature + (finale ? finaleTicks() : 0);
+        return total == 0 ? 0 : total + 4;
     }
 
-    private int miniatureTicks() {
-        return miniatures != null && enabled() && plugin.getConfig().getBoolean("death-screen.miniature.enabled", true)
-            ? Math.clamp(plugin.getConfig().getInt("death-screen.miniature.duration-ticks", 80), 40, 120) : 0;
+    private int finaleTicks() {
+        return ticks("fade-in-ticks", 10) + ticks("hold-ticks", 24) + ticks("fade-out-ticks", 16);
+    }
+
+    static int miniatureTicks(org.bukkit.configuration.ConfigurationSection config, boolean supported, String path) {
+        if (!supported || !config.getBoolean("death-screen.enabled", true)
+                || !config.getBoolean("death-screen.miniature.enabled", true)
+                || !config.getBoolean(path + ".miniature", true)) return 0;
+        return Math.clamp(config.getInt("death-screen.miniature.duration-ticks", 80), 40, 120);
     }
 
     void showDeath(Player viewer, DeathSceneContext context, long attempt) {
-        stop(viewer);
-        if (!enabled()) return;
-        if (miniatureTicks() == 0 || !plugin.getConfig().getBoolean(
-                plugin.scenePath(context.scene()) + ".miniature", true)) {
+        int duration = miniatureTicks(plugin.getConfig(), miniatures != null, plugin.scenePath(context.scene()));
+        if (duration == 0) {
             show(viewer, context.victimName(), attempt);
             return;
         }
-        miniatures.show(viewer, context, miniatureTicks(), () -> show(viewer, context.victimName(), attempt));
+        stop(viewer);
+        miniatures.show(viewer, context, duration, () -> show(viewer, context.victimName(), attempt));
     }
 
     void show(Player player, String victim, long attempt) {
         stop(player);
-        if (!enabled()) return;
+        if (!enabled() || finaleTicks() == 0) return;
         String subtitle = plugin.getConfig().getString("death-screen.subtitle",
             "{player} · " + plugin.text("Трай #") + "{attempt}" + plugin.text(" завершён"));
         if (!subtitle.isBlank()) player.showTitle(Title.title(Component.empty(), Localized.colored(

@@ -71,7 +71,7 @@ final class ActivityTracker implements Listener {
         if (tracking(event.getPlayer())) add(event.getPlayer(), ActivityMetric.BLOCKS_PLACED, 1);
     }
 
-    @EventHandler(priority = EventPriority.MONITOR)
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onKill(EntityDeathEvent event) {
         Player killer = event.getEntity().getKiller();
         if (!(event.getEntity() instanceof Player) && killer != null && tracking(killer))

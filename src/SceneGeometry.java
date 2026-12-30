@@ -31,6 +31,14 @@ final class SceneGeometry {
 
     static double attackProgress(double time) { return Math.clamp((time - .15) / .4, 0, 1); }
 
+    record Flight(double x, double y, double angle) {}
+
+    // The arrow tip follows a shallow arc. Its shaft follows the tangent, not a sprite diagonal.
+    static Flight flight(double dx, double dy, double progress) {
+        double t = Math.clamp(progress, 0, 1);
+        return new Flight(dx * t, dy * t + .24 * t * (1 - t), Math.atan2(dy + .24 * (1 - 2 * t), dx));
+    }
+
     static double lunge(double time) {
         // Contact coincides with the shared impact at 55%; return only after the strike.
         if (time <= .55) return .55 * attackProgress(time);

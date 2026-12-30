@@ -1,5 +1,5 @@
 name: OneChance
-version: 2.0.1
+version: 2.1.0
 softdepend: [DHSupport, PlaceholderAPI, TAB, Vault]
 main: Main
 api-version: '1.21.1'

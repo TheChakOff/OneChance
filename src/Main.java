@@ -49,6 +49,7 @@ public final class Main extends JavaPlugin implements Listener {
     private PluginMenus menus;
     private DeathScreen deathScreen;
     private DeathSceneContext deathScene;
+    private PartySync party;
     private MicroQuests microQuests;
     private RewardInbox rewardInbox;
     private HealthHud healthHud;
@@ -175,6 +176,7 @@ public final class Main extends JavaPlugin implements Listener {
             rareMobSounds = new RareMobSounds(this);
             menus = new PluginMenus(this, database, deathBackups);
             deathScreen = new DeathScreen(this);
+            party = new PartySync(this, state);
             getServer().getPluginManager().registerEvents(activity, this);
             getServer().getPluginManager().registerEvents(menus, this);
             getServer().getPluginManager().registerEvents(deathScreen, this);
@@ -244,6 +246,7 @@ public final class Main extends JavaPlugin implements Listener {
     }
 
     private void saveState() throws IOException {
+        if (party != null) party.snapshot();
         Path temporary = stateFile.resolveSibling("state.yml.tmp");
         state.save(temporary.toFile());
         try {
@@ -380,8 +383,16 @@ public final class Main extends JavaPlugin implements Listener {
         event.setCancelled(true);
         event.setReviveHealth(maximumHealth(event.getEntity()));
         if (!resetting) {
-            deathScene = DeathSceneContext.capture(event);
-            Component reason = deathReason(deathScene, death);
+            Component reason;
+            try {
+                deathScene = DeathSceneContext.capture(event);
+                reason = deathReason(deathScene, death);
+            } catch (RuntimeException | LinkageError failure) {
+                // Death was already cancelled. Cosmetic failures must not grant another life.
+                deathScene = null;
+                reason = death != null ? death : Component.text(event.getEntity().getName() + text(" погиб"));
+                getLogger().log(Level.WARNING, "Cannot prepare death scene", failure);
+            }
             try {
                 activity.death(event.getEntity(), net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer.plainText().serialize(reason));
             } catch (java.sql.SQLException ex) {
@@ -409,6 +420,7 @@ public final class Main extends JavaPlugin implements Listener {
 
     private void beginReset(Component reason) {
         if (resetting || failed) return;
+        party.beforeReset();
         resetting = true;
         if (microQuests != null) microQuests.suspend();
         holdFreeze();
@@ -431,11 +443,15 @@ public final class Main extends JavaPlugin implements Listener {
         for (Player p : Bukkit.getOnlinePlayers()) {
             p.closeInventory();
             protect(p, 0);
-            if (deathScene == null) deathScreen.show(p, victim == null ? text("Игрок") : victim, run);
-            else deathScreen.showDeath(p, deathScene, run);
+            try {
+                if (deathScene == null) deathScreen.show(p, victim == null ? text("Игрок") : victim, run);
+                else deathScreen.showDeath(p, deathScene, run);
+            } catch (RuntimeException | LinkageError failure) {
+                getLogger().log(Level.WARNING, "Cannot show death screen to " + p.getName(), failure);
+            }
         }
         long delay = Math.max(0, Math.min(60, getConfig().getLong("reset-delay-seconds", 3))) * 20;
-        if (deathScene != null) delay = Math.max(delay, deathScreen.sequenceTicks());
+        if (deathScene != null) delay = Math.max(delay, deathScreen.sequenceTicks(deathScene.scene()));
         for (long remaining = delay / 20; remaining > 0; remaining--) {
             long countdown = remaining;
             Bukkit.getScheduler().runTaskLater(this, () -> {
@@ -461,6 +477,7 @@ public final class Main extends JavaPlugin implements Listener {
             World[] fresh = createWorlds(next, seed, old);
             startAtMorning(fresh[0]);
             RewardInbox.clearForNewAttempt(state);
+            party.newRun();
             state.set("run", next);
             state.set("highest-run", next);
             state.set("seed", seed);
@@ -548,6 +565,7 @@ public final class Main extends JavaPlugin implements Listener {
             }
         }
         if (fresh) {
+            party.clearPersonal(p);
             p.getInventory().clear();
             p.getEnderChest().clear();
             p.setItemOnCursor(null);
@@ -577,6 +595,7 @@ public final class Main extends JavaPlugin implements Listener {
         }
         p.getWorld().setHardcore(true);
         p.getWorld().setDifficulty(Difficulty.HARD);
+        party.ready(p, fresh);
     }
 
     @EventHandler
@@ -756,6 +775,7 @@ public final class Main extends JavaPlugin implements Listener {
 
     @EventHandler
     public void onQuit(PlayerQuitEvent e) {
+        if (party != null) party.leave(e.getPlayer());
         if (microQuests != null) microQuests.leave(e.getPlayer());
         protectedPlayers.remove(e.getPlayer().getUniqueId());
         pendingArrivals.remove(e.getPlayer().getUniqueId());
@@ -917,6 +937,10 @@ public final class Main extends JavaPlugin implements Listener {
         return failed;
     }
 
+    boolean isResetting() {
+        return resetting;
+    }
+
     boolean canTrack(World world) {
         return !failed && !resetting && managed(world);
     }
@@ -936,11 +960,11 @@ public final class Main extends JavaPlugin implements Listener {
     }
 
     void previewDeath(Player player) {
-        deathScreen.show(player, player.getName(), run);
+        if (!resetting) deathScreen.show(player, player.getName(), run);
     }
 
     void previewScene(Player player, DeathScene scene) {
-        deathScreen.showDeath(player, DeathSceneContext.preview(player, scene), run);
+        if (!resetting) deathScreen.showDeath(player, DeathSceneContext.preview(player, scene), run);
     }
 
     void previewMobSound(Player player) { rareMobSounds.play(player); }
@@ -1020,13 +1044,13 @@ public final class Main extends JavaPlugin implements Listener {
     void effect(Player p) {
         long expectedRun = run;
         Bukkit.getScheduler().runTaskLater(this, () -> {
-            if (!p.isOnline() || run != expectedRun) return;
+            if (!p.isOnline() || resetting || run != expectedRun) return;
             if (getConfig().getBoolean("effects.title", true)) showAttemptTitle(p, true);
             int fade = getConfig().getBoolean("effects.blindness", true) ? (int) setting(p, "fade") : 0;
             if (fade > 0) p.addPotionEffect(new PotionEffect(PotionEffectType.BLINDNESS, fade, 0, false, false, false));
             arrivalStage(p, "start", "block.respawn_anchor.charge", Particle.TOTEM_OF_UNDYING, 45, .5, .7, .1);
             Bukkit.getScheduler().runTaskLater(this, () -> {
-                if (p.isOnline() && run == expectedRun && managed(p.getWorld()))
+                if (p.isOnline() && !resetting && run == expectedRun && managed(p.getWorld()))
                     arrivalStage(p, "finish", "block.amethyst_block.chime", Particle.END_ROD, 24, .7, .8, .02);
             }, Math.clamp(getConfig().getInt("effects.finish.delay-ticks", Math.max(10, fade)), 1, 1200));
         }, Math.max(1, (int) setting(p, "delay")));

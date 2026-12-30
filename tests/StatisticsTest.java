@@ -8,6 +8,13 @@ import java.util.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class StatisticsTest {
+    @Test
+    void cancelledDeathsAreExcludedFromMobAndQuestCounters() throws Exception {
+        var handler = ActivityTracker.class.getDeclaredMethod("onKill", org.bukkit.event.entity.EntityDeathEvent.class)
+            .getAnnotation(org.bukkit.event.EventHandler.class);
+        assertTrue(handler.ignoreCancelled());
+    }
+
     @TempDir
     Path directory;
 

@@ -39,7 +39,7 @@ final class DeathMiniature implements Listener, AutoCloseable {
         scenes.put(viewer.getUniqueId(), scene);
         try {
             scene.spawn();
-            scene.runTaskTimer(plugin, 0, 2);
+            scene.runTaskTimer(plugin, 2, 2);
             scene.scheduled = true;
         } catch (RuntimeException | LinkageError failure) {
             scenes.remove(viewer.getUniqueId());
@@ -88,7 +88,9 @@ final class DeathMiniature implements Listener, AutoCloseable {
     private final class Scene extends BukkitRunnable {
         private final Player viewer;
         private final DeathSceneContext context;
+        private final DeathScene choreography;
         private final DeathScene.Motion motion;
+        private final Integer particleColor;
         private final String path;
         private final int duration;
         private final Runnable finished;
@@ -97,6 +99,7 @@ final class DeathMiniature implements Listener, AutoCloseable {
         private Mannequin victim;
         private LivingEntity attacker;
         private Display prop, projectile;
+        private final List<BlockDisplay> arrow = new ArrayList<>();
         private BlockDisplay pistonHead;
         private TextDisplay caption;
         private double attackerScale;
@@ -107,15 +110,10 @@ final class DeathMiniature implements Listener, AutoCloseable {
             this.viewer = viewer;
             this.context = context;
             path = plugin.scenePath(context.scene());
-            var defaultMotion = context.scene().motion;
-            DeathScene.Motion selected;
-            try {
-                selected = DeathScene.Motion.valueOf(plugin.getConfig().getString(path + ".motion", defaultMotion.name())
-                    .toUpperCase(Locale.ROOT));
-            } catch (IllegalArgumentException invalid) {
-                selected = defaultMotion;
-            }
-            motion = selected;
+            choreography = context.scene().choreography(plugin.getConfig().getString(path + ".motion"));
+            motion = choreography.motion;
+            particleColor = plugin.getConfig().isInt(path + ".particle-color")
+                ? plugin.getConfig().getInt(path + ".particle-color") & 0xffffff : null;
             this.duration = duration;
             this.finished = finished;
             this.world = viewer.getWorld().getUID();
@@ -157,7 +155,8 @@ final class DeathMiniature implements Listener, AutoCloseable {
             victim.getEquipment().setArmorContents(context.armor());
             victim.getEquipment().setItemInMainHand(context.hand());
             if (motion == DeathScene.Motion.MELEE || motion == DeathScene.Motion.SHOT
-                || motion == DeathScene.Motion.WAVE || context.attackerType() != null) {
+                || motion == DeathScene.Motion.WAVE || choreography == DeathScene.ENTITY_EXPLOSION
+                || context.attackerType() != null) {
                 EntityType type = context.attackerType();
                 if (context.attackerProfile() != null) {
                     Mannequin human = actor(Mannequin.class);
@@ -172,16 +171,20 @@ final class DeathMiniature implements Listener, AutoCloseable {
                 attackerScale = .75 / Math.max(1, attacker.getHeight());
                 if (attacker.getEquipment() != null) {
                     ItemStack hand = context.attackerHand();
-                    if (hand == null && motion == DeathScene.Motion.SHOT) hand = new ItemStack(Material.BOW);
+                    if ((hand == null || hand.getType().isAir()) && motion == DeathScene.Motion.SHOT
+                            && context.projectile() == Material.ARROW) hand = new ItemStack(Material.BOW);
+                    if (hand == null && motion == DeathScene.Motion.MELEE) hand = new ItemStack(Material.IRON_SWORD);
                     if (hand != null) attacker.getEquipment().setItemInMainHand(hand);
                     if (motion == DeathScene.Motion.SHOT && hand != null
                             && (hand.getType() == Material.BOW || hand.getType() == Material.CROSSBOW)) {
+                        if (attacker instanceof Mob mob) mob.setAggressive(true);
                         attacker.startUsingItem(org.bukkit.inventory.EquipmentSlot.HAND);
                     }
                 }
             }
             Material material = Material.matchMaterial(plugin.getConfig().getString(path + ".material", ""));
             if (material == null || !material.isBlock()) material = context.scene().prop;
+            // Weapons and projectiles already have a moving model.
             if (material.isBlock()) {
                 BlockDisplay block = actor(BlockDisplay.class);
                 var data = material.createBlockData();
@@ -189,21 +192,33 @@ final class DeathMiniature implements Listener, AutoCloseable {
                         && directional.getFaces().contains(org.bukkit.block.BlockFace.NORTH)) {
                     directional.setFacing(org.bukkit.block.BlockFace.NORTH);
                 }
-                if (data instanceof org.bukkit.block.data.type.Piston piston) {
+                if (data instanceof org.bukkit.block.data.type.Piston piston && choreography == DeathScene.CRAMMING) {
                     piston.setExtended(true);
                     pistonHead = actor(BlockDisplay.class);
                     var head = (org.bukkit.block.data.type.PistonHead) Material.PISTON_HEAD.createBlockData();
                     head.setFacing(org.bukkit.block.BlockFace.NORTH);
                     pistonHead.setBlock(head);
                 }
+                if (data instanceof org.bukkit.block.data.type.PointedDripstone tip) {
+                    tip.setVerticalDirection(context.scene() == DeathScene.FALLING_STALACTITE
+                        ? org.bukkit.block.BlockFace.DOWN : org.bukkit.block.BlockFace.UP);
+                }
                 block.setBlock(data);
                 prop = block;
-            } else {
+            } else if (motion != DeathScene.Motion.MELEE && motion != DeathScene.Motion.SHOT) {
                 ItemDisplay item = actor(ItemDisplay.class);
                 item.setItemStack(new ItemStack(material));
                 prop = item;
             }
-            if (motion == DeathScene.Motion.SHOT) {
+            if (motion == DeathScene.Motion.SHOT && context.projectile() == Material.ARROW) {
+                for (Material part : List.of(Material.SPRUCE_PLANKS, Material.IRON_BLOCK,
+                        Material.WHITE_WOOL, Material.WHITE_WOOL)) {
+                    BlockDisplay block = actor(BlockDisplay.class);
+                    block.setBlock(part.createBlockData());
+                    block.setBillboard(Display.Billboard.CENTER);
+                    arrow.add(block);
+                }
+            } else if (motion == DeathScene.Motion.SHOT) {
                 ItemDisplay item = actor(ItemDisplay.class);
                 item.setItemStack(new ItemStack(context.projectile()));
                 projectile = item;
@@ -211,7 +226,7 @@ final class DeathMiniature implements Listener, AutoCloseable {
             caption = actor(TextDisplay.class);
             caption.setBillboard(Display.Billboard.CENTER);
             caption.setDefaultBackground(false);
-            caption.setBackgroundColor(Color.fromARGB(0, 0, 0, 0));
+            caption.setBackgroundColor(Color.fromARGB(165, 12, 17, 26));
             caption.setSeeThrough(true);
             caption.setShadowed(true);
             caption.setLineWidth(300);
@@ -230,13 +245,13 @@ final class DeathMiniature implements Listener, AutoCloseable {
                 finish(false);
                 return;
             }
+            age += 2;
             if (age >= duration) {
                 finish(true);
                 return;
             }
             try {
                 draw();
-                age += 2;
             } catch (RuntimeException | LinkageError failure) {
                 plugin.getLogger().log(Level.WARNING, "Death miniature interrupted", failure);
                 finish(true);
@@ -254,71 +269,86 @@ final class DeathMiniature implements Listener, AutoCloseable {
             if (wall != null) distance = Math.max(.5, wall.getHitPosition().distance(eye.toVector()) - .2);
             double ratio = distance / 3;
             Location center = eye.clone().add(forward.clone().multiply(distance));
-            double t = DeathScene.progress(age, duration);
+            double t = DeathAnimation.time(age, duration);
+            var frame = DeathAnimation.frame(choreography, t);
             double extension = SceneGeometry.attackProgress(t);
-            double x = motion == DeathScene.Motion.WALL ? -.4 + Math.min(t / .55, 1) * .9 : .35;
-            if (pistonHead != null) x += .15 * extension;
-            if (attacker != null && t > .55) x += .18 * Math.min(1, (t - .55) / .15);
-            Location victimFeet = point(center, right, up, x, -.6 + context.scene().victimHeight(t), ratio);
-            Location victimChest = victimFeet.clone().add(up.clone().multiply(.4 * ratio));
-            double fade = motion == DeathScene.Motion.FADE && t > .55 ? Math.max(.01, (1 - t) / .45) : 1;
-            scale(victim, .42 * ratio * fade);
-            Location attackerFeet = null, attackerChest = null;
+            Location victimFeet = point(center, right, up, frame.x(), -.6 + frame.height(), ratio);
+            Location victimChest = victimFeet.clone().add(up.clone().multiply(.4 * frame.scale() * ratio));
+            scale(victim, .42 * ratio * frame.scale());
+            Location attackerChest = null;
             if (attacker != null) {
                 double lunge = motion == DeathScene.Motion.MELEE ? SceneGeometry.lunge(t) : 0;
-                attackerFeet = point(center, right, up, -.75 + lunge, -.6, ratio);
+                Location attackerFeet = point(center, right, up, -.75 + lunge, -.6, ratio);
                 attackerChest = attackerFeet.clone().add(up.clone().multiply(.4 * ratio));
                 scale(attacker, attackerScale * ratio);
                 placeFacing(attacker, attackerFeet, attackerChest, victimChest);
             }
-            double propY = motion == DeathScene.Motion.CRUSH ? .85 - Math.min(t / .55, 1) * 1.05 : -.875;
-            double propX = motion == DeathScene.Motion.WALL ? .85 : x;
-            if (motion == DeathScene.Motion.WALL) propY = -.25;
-            if (pistonHead != null) { propX = -.65; propY = -.2; }
-            Location propCenter = point(center, right, up, propX, propY, ratio);
+            Location propCenter = point(center, right, up, frame.propX(), frame.propY(), ratio);
             // The model quaternion below already uses world coordinates. Do not rotate it again by the camera.
             propCenter.setYaw(0);
             propCenter.setPitch(0);
-            prop.teleport(propCenter);
-            // Directional block fronts are NORTH in model space. Rotate that face toward the target.
-            Vector blockDirection = victimChest.toVector().subtract(propCenter.toVector());
-            if (motion == DeathScene.Motion.WALL) blockDirection = right.clone().multiply(-1);
-            orientProp(prop, pistonHead == null ? forward.clone().multiply(-1) : blockDirection, .55 * ratio);
-            if (pistonHead != null) {
-                Vector axis = blockDirection.clone().normalize();
-                pistonHead.teleport(propCenter.clone().add(axis.clone().multiply((.3 + .55 * extension) * ratio)));
-                orientProp(pistonHead, axis, .55 * ratio);
+            if (prop != null) {
+                prop.teleport(propCenter);
+                Vector axis = pistonHead == null ? forward.clone().multiply(-1)
+                    : victimChest.toVector().subtract(propCenter.toVector());
+                if (axis.lengthSquared() < 1e-12) axis = right.clone();
+                axis.normalize();
+                orientProp(prop, axis, .55 * ratio * frame.propScale());
+                if (pistonHead != null) {
+                    pistonHead.teleport(propCenter.clone().add(axis.clone().multiply((.3 + .55 * extension) * ratio)));
+                    orientProp(pistonHead, axis, .55 * ratio);
+                }
             }
             Location threat = attackerChest == null ? propCenter : attackerChest;
             if (motion == DeathScene.Motion.FADE || motion == DeathScene.Motion.VOID) threat = eye;
             placeFacing(victim, victimFeet, victimChest, threat);
-            caption.teleport(point(center, right, up, 0, -1, ratio));
+            boolean descends = motion == DeathScene.Motion.VOID || motion == DeathScene.Motion.SINK
+                || choreography == DeathScene.LAVA;
+            caption.teleport(point(center, right, up, 0, descends ? .75 : -1, ratio));
             scale(caption, .32 * ratio);
-            if (projectile != null) {
+            if (projectile != null || !arrow.isEmpty()) {
                 if (t >= .15 && !shotReleased) {
                     shotReleased = true;
                     // Clear the visual use pose without releasing a real projectile into the world.
                     if (attacker != null) attacker.clearActiveItem();
                     sceneSound("projectile-sound", "entity.arrow.shoot", .2f, 1.2f);
                 }
-                Location start = attackerChest == null ? point(center, right, up, -.65, -.2, ratio) : attackerChest;
-                Vector position = SceneGeometry.between(start.toVector(), victimChest.toVector(), extension);
-                projectile.teleport(new Location(center.getWorld(), position.getX(), position.getY(), position.getZ()));
-                scale(projectile, t < .15 || t > .57 ? .001 : .3 * ratio);
-                Vector direction = victimChest.toVector().subtract(start.toVector());
-                double angle = Math.atan2(direction.dot(up), direction.dot(right));
-                var transform = projectile.getTransformation();
-                // GUI arrow/trident sprites point diagonally; align their tip with screen-space flight.
-                transform.getLeftRotation().rotationZ((float) (angle - Math.PI / 4));
-                projectile.setTransformation(transform);
+                Location start = point(attackerChest, right, up, .31, .12, ratio);
+                Vector direction = victimChest.toVector().subtract(start.toVector()).multiply(1 / ratio);
+                var flight = SceneGeometry.flight(direction.dot(right), direction.dot(up), extension);
+                Location tip = point(start, right, up, flight.x(), flight.y(), ratio);
+                double size = t < .15 || impact ? .001 : ratio;
+                if (projectile != null) {
+                    projectile.teleport(tip);
+                    scale(projectile, .28 * size);
+                } else {
+                    arrowPart(0, tip, size, flight.angle(), -.155f, 0, .27f, .018f, 0);
+                    arrowPart(1, tip, size, flight.angle(), -.028f, 0, .043f, .043f, .7854f);
+                    arrowPart(2, tip, size, flight.angle(), -.265f, .018f, .082f, .022f, -.45f);
+                    arrowPart(3, tip, size, flight.angle(), -.265f, -.018f, .082f, .022f, .45f);
+                }
             }
-            if (t >= .55 && !impact) {
+            if (t >= DeathAnimation.IMPACT && !impact) {
                 impact = true;
-                if (attacker != null) attacker.swingMainHand();
-                if (Mannequin.validPoses().contains(Pose.SWIMMING)) victim.setPose(Pose.SWIMMING, true);
+                if (attacker instanceof Mob mob && motion == DeathScene.Motion.SHOT) mob.setAggressive(false);
+                if (attacker != null && motion != DeathScene.Motion.SHOT) attacker.swingMainHand();
+                if (switch (motion) {
+                    case MELEE, SHOT, FALL, EXPLODE, CRUSH, WALL, WAVE -> true;
+                    default -> false;
+                } && Mannequin.validPoses().contains(Pose.SWIMMING)) victim.setPose(Pose.SWIMMING, true);
                 sceneSound("impact-sound", "entity.player.hurt", .25f, .8f);
             }
-            drawParticles(center, right, up, ratio, t, attackerChest, victimChest);
+            if (motion != DeathScene.Motion.SHOT || impact)
+                drawParticles(right, up, ratio, t, attackerChest, victimChest);
+        }
+
+        private void arrowPart(int index, Location tip, double size, double angle,
+                               float x, float y, float length, float width, float rotation) {
+            var block = arrow.get(index);
+            block.teleport(tip);
+            block.setTransformationMatrix(new org.joml.Matrix4f().scale((float) size)
+                .rotateZ((float) angle).translate(x, y, 0).rotateZ(rotation)
+                .scale(length, width, .018f).translate(-.5f, -.5f, -.5f));
         }
 
         private void sceneSound(String setting, String fallback, float volume, float pitch) {
@@ -346,35 +376,14 @@ final class DeathMiniature implements Listener, AutoCloseable {
             }
         }
 
-        private void drawParticles(Location center, Vector right, Vector up, double ratio, double t,
+        private void drawParticles(Vector right, Vector up, double ratio, double t,
                                    Location attackerChest, Location victimChest) {
-            int color = switch (motion) {
-                case BURN, EXPLODE -> 0xff7020;
-                case SINK, FREEZE -> 0x65cfff;
-                case POISON -> 0xa050ce;
-                case LIGHTNING, WAVE -> 0x71fff0;
-                case THORNS -> 0x60b34c;
-                default -> 0xeeeeee;
-            };
-            if (motion == DeathScene.Motion.LIGHTNING) {
-                for (int i = 0; i < 8; i++)
-                    dust(point(center, right, up, .35 + (i % 2) * .08, .8 - i * .16, ratio), color, ratio);
-            } else if (motion == DeathScene.Motion.WAVE || (impact && motion == DeathScene.Motion.EXPLODE)) {
-                boolean wave = motion == DeathScene.Motion.WAVE;
-                double radius = wave && t < .55 ? .15 : Math.max(.1, (t - .55) * 1.5);
-                Location ringCenter = victimChest;
-                if (wave && attackerChest != null && t < .55) {
-                    Vector at = SceneGeometry.between(attackerChest.toVector(), victimChest.toVector(), SceneGeometry.attackProgress(t));
-                    ringCenter = new Location(center.getWorld(), at.getX(), at.getY(), at.getZ());
-                }
-                for (int i = 0; i < 12; i++) {
-                    double angle = i * Math.PI / 6;
-                    dust(point(ringCenter, right, up, Math.cos(angle) * radius, Math.sin(angle) * radius, ratio), color, ratio);
-                }
-            } else if (impact || motion == DeathScene.Motion.BURN || motion == DeathScene.Motion.POISON) {
-                for (int i = 0; i < 4; i++)
-                    dust(point(center, right, up, .35 + Math.sin(age * .2 + i) * .25, -.4 + i * .13, ratio), color, ratio);
-            }
+            Location anchor = motion == DeathScene.Motion.WAVE && attackerChest != null && !impact
+                ? SceneGeometry.between(attackerChest.toVector(), victimChest.toVector(), SceneGeometry.attackProgress(t))
+                    .toLocation(victimChest.getWorld())
+                : victimChest;
+            DeathAnimation.particles(choreography, t, (x, y, color) ->
+                dust(point(anchor, right, up, x, y, ratio), color, ratio));
         }
 
         private Location point(Location center, Vector right, Vector up, double x, double y, double ratio) {
@@ -396,7 +405,7 @@ final class DeathMiniature implements Listener, AutoCloseable {
 
         private void dust(Location at, int color, double ratio) {
             viewer.spawnParticle(Particle.DUST, at, 1, 0, 0, 0, 0,
-                new Particle.DustOptions(Color.fromRGB(plugin.getConfig().getInt(path + ".particle-color", color) & 0xffffff), (float) Math.max(.1, ratio * .55)), true);
+                new Particle.DustOptions(Color.fromRGB(particleColor == null ? color : particleColor), (float) Math.max(.1, ratio * .55)), true);
         }
 
         private void finish(boolean continueToClown) {
